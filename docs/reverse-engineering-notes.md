@@ -50,7 +50,40 @@ D:\MCStudioDownload\game\MinecraftPE_Netease\3.9.0.401155\
 **AES-CFB8（8 位分段密文反馈）** 的特征——每字节一个分段，反馈寄存器按字节滑动，
 所以它是"内容链式"的。这解释了此前排除 AES-CTR/OFB（位置式）与分组模式（16 字节对齐）的结果。
 
-## 4. 下一步（待完成）
+## 4. 已读出的密钥派生（AESDecryptor::decrypt）
+
+`AESDecryptor::decrypt` 的流程（反汇编逐步确认，非推测）：
+
+```
+s  = "NeTeaSE_mOd"                        // .rdata 常量，11 字节
+d1 = H(s)                                 // H 为 Crypto::Hash::IHash 实现，16 字节摘要
+ctx.reset()
+ctx.update(contentUUID, contentUUID.size())   // 包头第 4..40 字节，36 字符
+ctx.update(d1, 16)
+d2 = ctx.final()                          // 16 字节
+
+EVP_DecryptInit_ex(ctx, cipher, NULL, key = d1, iv = d2)
+EVP_DecryptUpdate / EVP_DecryptFinal_ex   // 对载荷解密
+```
+
+即：**AES-128（16 字节 key），key 为常数派生，IV 由包头的 contentUUID 派生**——
+这解释了"同一 key-id 家族共用一套密钥流、不同家族（contentUUID）不同、且同文件前缀相同"
+的全部实测现象；包头结构在代码里叫 `nefHeader`，字段名 `contentUUID`，与实测 4+36+24 布局吻合。
+
+同一 TU 内还有 `encryptNew / encryptNewNoHeader / getFileContentUUIDString /
+unpackZipJson / unpackMergedMcstructure`，以及字符串 `folder_md5.json`——说明这层包装是
+"打 zip/结构包时逐文件加密"的同一套代码。
+
+**未完成**：`H` 的具体实现尚未确定。已试探的组合（均不匹配实测密钥流首块 `E(IV)`）：
+
+- `H` ∈ {md5, md4, sha1[:16], sha256[:16], sha512[:16], blake2b16, blake2s16}
+- `contentUUID` 形态 ∈ {36 字符原串, 大写, 去横线, 带 NUL, 16 字节 hex}
+- 两次摘要的顺序/拼接方向、key/iv 互换、HMAC-MD5(key=salt) 等均已排除
+
+下一步：反汇编 `0x181992190` / `0x181995c60`（IHash 工厂）确认摘要算法与选择子，
+并复核 `ctx.update` 的实际入参顺序（从原始字节而非助记符重新读一遍）。
+
+## 5. 下一步（待完成）
 
 1. 定位 `AESDecryptor::decrypt` 函数体（该文件名串未被 `lea` 直接引用，需改用
    `.pdata` 异常表 / 断言调用点反查，或按 `getAsset` 的调用目标回溯 `call 0x...`）；

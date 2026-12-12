@@ -273,6 +273,13 @@ python netease_rotor.py unpack <脚本.mcp> [-o 输出目录]
 python netease_rotor.py selftest
 ```
 
+**算法还原进度**：已定位到客户端（MC Studio 开发期构建）的完整调用链
+`isNeteaseEncryptedZip` → `NeteaseEncryptedFileAccessStrategy::getAsset` →
+`AESDecryptor::decrypt`，即密码实现是 **AES + 字节级密文反馈（CFB8）**，密钥句柄为包头里的 key-id。
+密钥派生与 AES 参数仍在还原中，进展与方法见
+[docs/reverse-engineering-notes.md](docs/reverse-engineering-notes.md)，
+配套工具：[tools/pe_scan.py](tools/pe_scan.py)（`pip install capstone pefile`）。
+
 ## 14. 合规声明
 
 - MCPK 格式、《我的世界》中国版及相关商标归网易所有

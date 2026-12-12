@@ -83,15 +83,43 @@ unpackZipJson / unpackMergedMcstructure`，以及字符串 `folder_md5.json`—�
 下一步：反汇编 `0x181992190` / `0x181995c60`（IHash 工厂）确认摘要算法与选择子，
 并复核 `ctx.update` 的实际入参顺序（从原始字节而非助记符重新读一遍）。
 
+## 4.1 摘要函数已确认：MD5
+
+`Crypto::Hash` 的工厂 `0x181995c60(impl, selector)` 在选择子 `0` 上分配 0xa0 字节对象并写入
+`0x67452301 / 0xefcdab89 / 0x98badcfe / 0x10325476` —— 标准 **MD5** 初始状态，
+即 `H = MD5`（不是 SHA 系列，也不是自定义哈希）。
+
+## 4.2 AES 参数已确认：AES-128-CFB128（逐字节调用 ⇒ CFB8 行为）
+
+`AESDecryptor::decrypt` 取的 `EVP_CIPHER` 静态结构体字段为
+`nid=0x1a5(421)=NID_aes_128_cfb128`、`key_len=16`、`iv_len=16`、`block_size=1`。
+由于调用方以**逐字节** `EVP_DecryptUpdate` 喂数据，OpenSSL 的 CFB128 会退化成
+**CFB8**（每字节反馈），这与实测"密文前缀逐字节跟随明文前缀"完全一致。
+
+## 4.3 但 `AESDecryptor::decrypt` 不是逐文件包装那条路径
+
+该函数的 KDF 只用到常量盐，**与 contentUUID 无关**：
+
+```
+d1 = MD5("NeTeaSE_mOd")
+d2 = MD5("NeTeaSE_mOd" || d1)
+EVP_DecryptInit_ex(ctx, EVP_aes_128_cfb128(), NULL, key=d1, iv=d2)
+```
+
+若逐文件包装也走这里，所有包应共用同一密钥流；而实测不同 contentUUID 的 k[0] 分别为
+`0xA4 / 0x3D / 0xDF`，**必然不同**。因此 `AESDecryptor::decrypt` 属于
+`MobileClient::TryDecryptFile` → `unpackZipJson` 的**下载包/zip** 路径。
+
+逐文件包装的密钥材料只能来自
+`NeteaseEncryptedZipTransforms::readTransform` 里那次**虚调用**（`[this+8]` 的 shared_ptr →
+`vtable[+8]`，参数为 `(out, path)`）的目标实现——那才是要用 contentUUID 派生 key/IV 的地方。
+
 ## 5. 下一步（待完成）
 
-1. 定位 `AESDecryptor::decrypt` 函数体（该文件名串未被 `lea` 直接引用，需改用
-   `.pdata` 异常表 / 断言调用点反查，或按 `getAsset` 的调用目标回溯 `call 0x...`）；
-2. 读出 **key 派生**（key-id → 16/24/32 字节 AES key）与 **IV** 的来源；
-3. 用已知明文对验证：`packcache\...\pack_icon.png`（200 字节）与其上游明文逐字节复现密文，
-   以及 `netease_commands/ec_eccamera_eccamera.json`（115 字节）；
-4. 实现 `netease_pack_crypt.py decrypt`，以本机 13082 个加密文件为验收集
-   （JSON 可解析 / PNG·OGG·JPG 签名正确率应接近 100%）；`writeTransform` 可用于反向自检。
+1. 解析 `NeteaseEncryptedZipTransforms` 对象的构造点，取其 `vtable[+8]` 的具体实现地址
+   （`.pdata` 枚举函数 + 构造点交叉引用，或按 RTTI → vtable 反查）；
+2. 反汇编该实现，读出 contentUUID 参与 MD5 的具体拼接方式与 IV 来源；
+3. 用已验证明文对接上 `E(IV)[0]=0xA4` 后，实现 `decrypt`/`encrypt` 并做全量验证。
 
 ## 5. 方法（可复现）
 
